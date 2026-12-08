@@ -304,7 +304,7 @@
 <div id="rxPalette" role="menu" aria-label="{{ _('React') }}">
   {% for e in react_emojis %}<button type="button" data-emoji="{{ e }}">{{ e }}</button>{% endfor %}
 </div>
-<script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.5/dist/socket.io.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.5/dist/socket.io.min.js" integrity="sha384-2huaZvOR9iDzHqslqwpR87isEmrfxqyWOF7hr7BY6KG0+hVKLoEXMPUJw3ynWuhO" crossorigin="anonymous"></script>
 <script nonce="{{ csp_nonce }}">
 (function(){
   var CONV_ID  = {{ conversation.id }};

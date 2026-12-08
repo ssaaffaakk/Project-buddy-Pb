@@ -39,6 +39,7 @@ from models import (
 from services import analytics
 from services.badge_service import check_and_award_badges
 from services.file_storage import storage
+from services.i18n import translate
 from services.recommendation_service import get_recommendations_with_variant
 
 ALLOWED_AVATAR_EXTENSIONS = {"jpg", "jpeg", "png", "webp"}
@@ -912,11 +913,11 @@ def complete_project_page(project_id):
 def send_project_message(project_id):
     project = Project.query.get_or_404(project_id)
     if _project_if_member(project_id) is None:
-        return jsonify({"error": "Not a project member"}), 403
+        return jsonify({"error": translate("Not a project member")}), 403
     data = request.get_json(silent=True) or {}
     content = str(data.get("content") or "").strip()
     if not content:
-        return jsonify({"error": "Message cannot be empty"}), 400
+        return jsonify({"error": translate("Message cannot be empty")}), 400
     msg = ProjectMessage(
         project_id=project_id,
         sender_id=current_user.id,
@@ -929,9 +930,38 @@ def send_project_message(project_id):
     # Commit first, then broadcast: everything that reads ProjectMessage
     # (contribution stats, instructor last-activity) sees exactly what the
     # chat shows. The sender's own echo is deduped client-side by message id.
+    # Sent to each current participant's own room, not one shared project room,
+    # so a member removed after joining stops receiving messages immediately.
     payload = _project_message_json(msg)
-    socketio.emit("project_message", payload, to=f"project_{project_id}")
+    rooms = [project_chat_room(project_id, uid) for uid in _project_participant_ids(project)]
+    socketio.emit("project_message", payload, to=rooms)
     return jsonify(payload), 201
+
+
+def project_chat_room(project_id, user_id):
+    """One room per (project, user): membership is re-checked on every send."""
+    return f"project_{project_id}_u{user_id}"
+
+
+def _project_participant_ids(project):
+    return {m.user_id for m in project.active_members()} | {project.owner_id}
+
+
+@main_bp.route("/project/<int:project_id>/messages")
+@login_required
+def project_messages_since(project_id):
+    """Messages after `after` (a message id) — the chat page calls this on
+    every socket (re)connect to fill in anything sent while it was offline."""
+    if _project_if_member(project_id) is None:
+        return jsonify({"error": translate("Not a project member")}), 403
+    after = request.args.get("after", 0, type=int)
+    msgs = (ProjectMessage.query
+            .options(joinedload(ProjectMessage.sender))
+            .filter(ProjectMessage.project_id == project_id, ProjectMessage.id > after)
+            .order_by(ProjectMessage.id.asc())
+            .limit(200)
+            .all())
+    return jsonify([_project_message_json(m) for m in msgs])
 
 
 def _project_message_json(msg):
@@ -950,7 +980,7 @@ def _notify_project_chat(project):
     still has an unread chat notice for this project doesn't get another per
     message — that would be a push for every line of chat."""
     link = url_for("main.project_detail", project_id=project.id)
-    recipients = {m.user_id for m in project.active_members()} | {project.owner_id}
+    recipients = _project_participant_ids(project)
     recipients.discard(current_user.id)
     if not recipients:
         return
@@ -977,7 +1007,7 @@ def on_join_project(data):
         return False
     if not project_id or _project_if_member(project_id) is None:
         return False
-    join_room(f"project_{project_id}")
+    join_room(project_chat_room(project_id, current_user.id))
     return True
 
 

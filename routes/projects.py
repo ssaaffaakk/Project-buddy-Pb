@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from flask import Blueprint, current_app, jsonify, request
 from flask_login import current_user, login_required
 
-from extensions import db
+from extensions import db, socketio
 from models import Application, Endorsement, Feedback, Project, ProjectMember, ProjectSkill, ProjectTag, User
 from services.badge_service import check_and_award_badges
 from services.recommendation_service import get_recommended_projects
@@ -407,6 +407,9 @@ def remove_member(project_id, user_id):
         remove_user.removed = True
         remove_user.removed_at = datetime.now(timezone.utc)
         db.session.commit()
+        # Drop their open chat sockets from the project's live chat.
+        from routes.main import project_chat_room
+        socketio.close_room(project_chat_room(project_id, user_id))
         return jsonify({"message": "Member removed successfully"}), 200
     except Exception as e:
         current_app.logger.exception(e)
