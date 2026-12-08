@@ -352,7 +352,7 @@
 
 {% block extra_script %}
 {% if is_owner or is_member %}
-<script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.5/dist/socket.io.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.5/dist/socket.io.min.js" integrity="sha384-2huaZvOR9iDzHqslqwpR87isEmrfxqyWOF7hr7BY6KG0+hVKLoEXMPUJw3ynWuhO" crossorigin="anonymous"></script>
 {% endif %}
 <script nonce="{{ csp_nonce }}">
 /* ── DETAIL PAGE VOTE ── */
@@ -449,8 +449,23 @@ if (messageForm) {
 (function(){
   if (typeof io === 'undefined') return;   // CDN blocked: sending still works, just not live
   var socket = io();
+  // Fill in anything sent while this socket was out of the room (page load
+  // → first connect, or a dropped connection). appendChatMessage dedupes.
+  function backfill(){
+    var last = 0;
+    if (chatMessages) chatMessages.querySelectorAll('[data-mid]').forEach(function(el){
+      last = Math.max(last, parseInt(el.dataset.mid, 10) || 0);
+    });
+    fetch('/project/' + PROJECT_ID + '/messages?after=' + last)
+      .then(function(r){ return r.ok ? r.json() : []; })
+      .then(function(list){ list.forEach(appendChatMessage); })
+      .catch(function(){});
+  }
   // 'connect' also fires after every reconnect, so the room is re-joined.
-  socket.on('connect', function(){ socket.emit('join_project', {project_id: PROJECT_ID}); });
+  // Backfill after the join is acked, so no message falls between the two.
+  socket.on('connect', function(){
+    socket.emit('join_project', {project_id: PROJECT_ID}, function(ok){ if (ok) backfill(); });
+  });
   socket.on('project_message', function(m){ if (m.project_id === PROJECT_ID) appendChatMessage(m); });
 })();
 {% endif %}

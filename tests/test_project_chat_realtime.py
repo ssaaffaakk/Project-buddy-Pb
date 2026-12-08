@@ -42,7 +42,7 @@ def test_send_broadcasts_to_project_room(app, client, make_user, make_project, l
     assert len(pm) == 1
     args, kwargs = pm[0]
     assert args[1]["id"] == payload["id"]
-    assert kwargs.get("to") == f"project_{pid}"
+    assert kwargs.get("to") == [f"project_{pid}_u{owner}"]
 
 
 def test_non_member_send_is_rejected_and_emits_nothing(app, client, make_user, make_project, login,
@@ -121,10 +121,50 @@ def test_csrf_failure_is_json_for_fetch_and_redirect_for_forms(app, client, make
     assert resp.status_code == 400
     assert "Session expired" in resp.get_json()["error"]
 
+    # Browsers without Fetch Metadata: the fetch patch's X-Requested-With.
+    resp = client.post(f"/project/{pid}/message", data={"content": "x"},
+                       headers={"X-Requested-With": "fetch"})
+    assert resp.status_code == 400 and resp.is_json
+
     # A plain form navigation keeps the flash + redirect.
     resp = client.post(f"/project/{pid}/message", data={"content": "x"},
                        headers={"Sec-Fetch-Mode": "navigate"})
     assert resp.status_code == 302
+
+
+def test_removed_member_stops_receiving_live_messages(app, make_user, make_project):
+    owner = make_user("pc-r-owner@example.com")
+    member = make_user("pc-r-member@example.com")
+    pid = make_project(owner)
+    _add_member(app, pid, member)
+
+    oc = _login_client(app, "pc-r-owner@example.com")
+    sm = socketio.test_client(app, flask_test_client=_login_client(app, "pc-r-member@example.com"))
+    assert sm.emit("join_project", {"project_id": pid}, callback=True) is True
+    sm.get_received()
+
+    assert oc.post(f"/projects/{pid}/members/{member}/remove").status_code == 200
+    oc.post(f"/project/{pid}/message", json={"content": "after removal"})
+    assert not any(e["name"] == "project_message" for e in sm.get_received())
+    sm.disconnect()
+
+
+def test_messages_since_backfills_for_members_only(app, make_user, make_project, monkeypatch):
+    monkeypatch.setattr(socketio, "emit", lambda *a, **k: None)
+    owner = make_user("pc-b-owner@example.com")
+    make_user("pc-b-out@example.com")
+    pid = make_project(owner)
+
+    oc = _login_client(app, "pc-b-owner@example.com")
+    first = oc.post(f"/project/{pid}/message", json={"content": "one"}).get_json()
+    oc.post(f"/project/{pid}/message", json={"content": "two"})
+
+    resp = oc.get(f"/project/{pid}/messages?after={first['id']}")
+    assert resp.status_code == 200
+    assert [m["content"] for m in resp.get_json()] == ["two"]
+
+    outsider = _login_client(app, "pc-b-out@example.com")
+    assert outsider.get(f"/project/{pid}/messages").status_code == 403
 
 
 def test_socket_handler_errors_are_logged_with_event_name(app, caplog):
@@ -132,8 +172,13 @@ def test_socket_handler_errors_are_logged_with_event_name(app, caplog):
     def _boom(data):
         raise RuntimeError("boom")
 
-    sc = socketio.test_client(app)
-    with caplog.at_level(logging.ERROR):
-        sc.emit("_test_boom", {})
-    assert any("'_test_boom' failed" in r.getMessage() for r in caplog.records)
-    sc.disconnect()
+    try:
+        sc = socketio.test_client(app)
+        with caplog.at_level(logging.ERROR):
+            sc.emit("_test_boom", {})
+        assert any("'_test_boom' failed" in r.getMessage() for r in caplog.records)
+        sc.disconnect()
+    finally:
+        # socketio is process-global: don't leave the handler for later tests.
+        socketio.server.handlers.get("/", {}).pop("_test_boom", None)
+        socketio.handlers[:] = [h for h in socketio.handlers if h[0] != "_test_boom"]

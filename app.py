@@ -306,18 +306,26 @@ def _initialize_extensions(app: Flask) -> None:
     from flask import url_for as _url_for
     from flask_limiter.errors import RateLimitExceeded
 
+    from services.i18n import translate as _t
+
     def _wants_json():
         """fetch()/XHR callers can't act on a flash+redirect: fetch follows it,
         gets a 200 HTML page and the failure looks like success. Browsers mark
-        programmatic requests with Sec-Fetch-Mode != 'navigate'; a JSON body is
-        a second signal. Plain form posts (navigate) keep the redirect."""
-        return _req.is_json or _req.headers.get('Sec-Fetch-Mode', 'navigate') != 'navigate'
+        programmatic requests with Sec-Fetch-Mode != 'navigate'; browsers that
+        don't send Fetch Metadata are covered by the X-Requested-With header the
+        global fetch patch (static/js/pb-theme.js) adds, or an Accept/JSON body.
+        Plain form posts (navigate) keep the redirect."""
+        if _req.is_json or _req.headers.get('X-Requested-With'):
+            return True
+        if _req.accept_mimetypes.best == 'application/json':
+            return True
+        return _req.headers.get('Sec-Fetch-Mode', 'navigate') != 'navigate'
 
     @app.errorhandler(RateLimitExceeded)
     def ratelimit_handler(e):
         msg = 'Too many attempts. Please wait a moment and try again.'
         if _wants_json():
-            return _jsonify({'error': msg}), 429
+            return _jsonify({'error': _t(msg)}), 429
         _flash(msg, 'error')
         return _redir(_req.referrer or _url_for('auth.login'))
 
@@ -327,7 +335,7 @@ def _initialize_extensions(app: Flask) -> None:
     @app.errorhandler(CSRFError)
     def csrf_error(e):
         if _wants_json():
-            return _jsonify({'error': 'Session expired. Refresh the page and try again.'}), 400
+            return _jsonify({'error': _t('Session expired. Refresh the page and try again.')}), 400
         _flash('Session expired. Please try again.', 'error')
         return _redir(_req.referrer or _url_for('auth.login'))
 

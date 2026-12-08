@@ -39,7 +39,10 @@
     window.fetch = function (url, opts) {
       opts = opts || {};
       if (opts.method && opts.method.toUpperCase() === 'POST') {
-        opts.headers = Object.assign({ 'X-CSRFToken': window._getCsrf() }, opts.headers || {});
+        // X-Requested-With: lets the server answer CSRF/rate-limit failures
+        // with JSON instead of a redirect in browsers without Sec-Fetch-Mode.
+        opts.headers = Object.assign({ 'X-CSRFToken': window._getCsrf(),
+                                       'X-Requested-With': 'fetch' }, opts.headers || {});
       }
       return _orig.call(this, url, opts);
     };
